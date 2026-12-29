@@ -3,7 +3,7 @@
 import createShop from '../public/js/core/shop.js';
 import { createApi, fail, rateLimit } from './http.js';
 
-const FILES = ['items.csv', 'customers.csv', 'sales.csv', 'payments.csv', 'tiers.csv'];
+const FILES = ['items.csv', 'customers.csv', 'sales.csv', 'payments.csv', 'tiers.csv', 'suppliers.csv', 'purchases.csv', 'costs.csv', 'returns.csv', 'expenses.csv'];
 let core;
 
 // Returns the files rewritten by the C++ code, or explains which line is wrong.

@@ -46,7 +46,8 @@ void printSale(const Store& store, const Sale& s) {
     std::cout << "\n  Sale #" << s.id << (s.cancelled ? " (cancelled)" : "") << "  " << s.date << "  "
               << store.customers.at(s.cnic).name << '\n';
     for (const Line& l : s.lines)
-        std::cout << "    " << l.sku << " x" << l.quantity << " @ " << format(l.unitPrice) << '\n';
+        std::cout << "    " << l.sku << " x" << l.quantity << " @ " << format(l.unitPrice)
+                  << (l.returned ? "  (" + std::to_string(l.returned) + " returned)" : "") << '\n';
     std::cout << "    Discount " << s.discountPercent << "%   Total " << format(s.total()) << "   Paid "
               << format(s.paid) << "   Due " << format(s.due()) << '\n';
 }
@@ -150,7 +151,8 @@ bool newSale(Store& store) {
         lines.emplace_back(sku, askNumber("Quantity: "));
     }
     std::string error;
-    const int id = store.sell(cnic, lines, today(), error);
+    const Money paid = askMoney("Paid now (0 for credit): ");
+    const int id = store.sell(cnic, lines, today(), error, paid);
     if (id < 0) {
         std::cout << "  Sale not made: " << error << ".\n";
         return false;
@@ -191,7 +193,7 @@ int main(int argc, char** argv) {
             } else {
                 changed = store.cancel(id);
                 std::cout << (changed ? "  Cancelled, stock restored.\n"
-                                      : "  Already cancelled, or it has payments.\n");
+                                      : "  Already cancelled, or it has payments or returns.\n");
             }
         } else if (c == "6") {
             std::cout << '\n' << store.report();

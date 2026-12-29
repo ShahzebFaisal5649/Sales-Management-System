@@ -8,3 +8,8 @@ data/tiers.csv
 web/node_modules
 web/.vercel
 .env*
+data/suppliers.csv
+data/purchases.csv
+data/costs.csv
+data/returns.csv
+data/expenses.csv

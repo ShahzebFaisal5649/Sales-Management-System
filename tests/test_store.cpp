@@ -73,6 +73,39 @@ int main() {
     CHECK(t.sales.size() == 3);
     std::filesystem::remove_all("test_data");
 
+    // Money taken at the counter does not count against the credit limit.
+    Store w;
+    CHECK(w.addItem({"A", "Book", 100000, 100}) && w.addCustomer({"1", "Sam", "1", "Silver"}));
+    CHECK(w.sell("1", {{"A", 50}}, "2025-03-01", error) == -1);
+    CHECK(w.sell("1", {{"A", 50}}, "2025-03-01", error, 5000001) == -1);
+    CHECK(w.sell("1", {{"A", 50}}, "2025-03-01", error, 5000000) == 1 && w.payments.size() == 1);
+
+    // Purchase orders raise stock and set a weighted average cost.
+    CHECK(w.addSupplier({"Paper Mill", "1"}) && !w.addSupplier({"Paper Mill", "2"}));
+    const std::vector<PurchaseLine> first{{"A", 10, 40000}};
+    CHECK(w.order("Nobody", first, "2025-03-02", error) == -1);
+    CHECK(w.order("Paper Mill", first, "2025-03-02", error) == 1);
+    CHECK(!w.removeItem("A") && !w.removeSupplier("Paper Mill"));
+    CHECK(w.receive(1, "2025-03-03") && !w.receive(1, "2025-03-03") && !w.cancelOrder(1));
+    CHECK(w.items.at("A").stock == 60 && w.items.at("A").cost == 40000);
+    const std::vector<PurchaseLine> more{{"A", 60, 60000}};
+    CHECK(w.order("Paper Mill", more, "2025-03-04", error) == 2 && w.receive(2, "2025-03-04"));
+    CHECK(w.items.at("A").cost == 50000 && w.items.at("A").stock == 120);
+    CHECK(w.sell("1", {{"A", 4}}, "2025-03-05", error, 100000) == 2);
+    CHECK(w.findSale(2)->profit() == 200000);
+
+    // Returns shrink the invoice, restock and refund only what was overpaid.
+    CHECK(w.returnGoods(2, "A", 1, "2025-03-06", error) && w.findSale(2)->due() == 200000);
+    CHECK(w.returnGoods(2, "A", 3, "2025-03-06", error) && w.findSale(2)->total() == 0);
+    CHECK(w.returns.back().refund == 100000 && w.findSale(2)->paid == 0 && w.items.at("A").stock == 120);
+    CHECK(!w.returnGoods(2, "A", 1, "2025-03-06", error) && !w.cancel(2));
+    CHECK(w.addExpense("2025-03-06", "Rent", 500000) == 1 && w.addExpense("2025-03-06", "a,b", 1) == -1);
+
+    Store x;
+    CHECK(x.parse(w.files(), error));
+    CHECK(x.files() == w.files() && x.findSale(2)->total() == 0 && x.purchases.size() == 2 && x.expenses.size() == 1);
+    CHECK(x.removeExpense(1) && !x.removeExpense(1) && x.removeSupplier("Paper Mill"));
+
     std::printf(failures ? "%d check(s) failed\n" : "All tests passed\n", failures);
     return failures ? 1 : 0;
 }

@@ -43,7 +43,7 @@ export async function createStore(api, onStatus) {
     });
   }
 
-  const summary = files => Boolean(files && (files['items.csv'] || files['customers.csv']));
+  const summary = files => Boolean(files && ['items.csv', 'customers.csv', 'suppliers.csv', 'expenses.csv'].some(f => files[f]));
 
   async function useAccount(user) {
     const saved = await api('shop');
@@ -51,7 +51,10 @@ export async function createStore(api, onStatus) {
     version = saved.version;
     stale = false;
     const device = readLocal();
-    if (saved.files) load(saved.files);
+    if (saved.files) {
+      // If the account copy cannot be read, stay on this device so it is never overwritten.
+      if (!load(saved.files)) { account = null; throw new Error('Your saved shop could not be opened, so nothing was changed.'); }
+    }
     else if (summary(device)) {
       load(device);
       await push();
