@@ -43,7 +43,8 @@ std::string today() {
 }
 
 void printSale(const Store& store, const Sale& s) {
-    std::cout << "\n  Sale #" << s.id << "  " << s.date << "  " << store.customers.at(s.cnic).name << '\n';
+    std::cout << "\n  Sale #" << s.id << (s.cancelled ? " (cancelled)" : "") << "  " << s.date << "  "
+              << store.customers.at(s.cnic).name << '\n';
     for (const Line& l : s.lines)
         std::cout << "    " << l.sku << " x" << l.quantity << " @ " << format(l.unitPrice) << '\n';
     std::cout << "    Discount " << s.discountPercent << "%   Total " << format(s.total()) << "   Paid "
@@ -71,7 +72,7 @@ bool itemsMenu(Store& store) {
             return false;
         }
         if (c == "4") {
-            store.items.erase(found);
+            store.removeItem(found->first);
             std::cout << "  Removed.\n";
         } else {
             const Money price = askMoney("New price: ");
@@ -79,8 +80,13 @@ bool itemsMenu(Store& store) {
                 std::cout << "  Price must be above zero.\n";
                 return false;
             }
-            found->second.price = price;
-            found->second.stock = askNumber("New stock: ");
+            Item next = found->second;
+            next.price = price;
+            next.stock = askNumber("New stock: ");
+            if (!store.updateItem(next)) {
+                std::cout << "  Stock is out of range.\n";
+                return false;
+            }
             std::cout << "  Updated.\n";
         }
         return true;
@@ -111,19 +117,15 @@ bool customersMenu(Store& store) {
             return false;
         }
         if (c == "3") {
-            const std::string status = ask("New status: ");
-            if (!tierFor(status)) {
+            Customer next = found->second;
+            next.status = ask("New status: ");
+            if (!store.updateCustomer(next)) {
                 std::cout << "  Unknown status.\n";
                 return false;
             }
-            found->second.status = status;
-        } else {
-            for (const Sale& s : store.sales)
-                if (s.cnic == cnic) {
-                    std::cout << "  Cannot remove a customer who has sales on record.\n";
-                    return false;
-                }
-            store.customers.erase(found);
+        } else if (!store.removeCustomer(cnic)) {
+            std::cout << "  Cannot remove a customer who has sales on record.\n";
+            return false;
         }
         std::cout << "  Done.\n";
         return true;
@@ -183,12 +185,13 @@ int main(int argc, char** argv) {
                 std::cout << "  No such sale.\n";
             } else if (c == "4") {
                 printSale(store, *s);
-                changed = store.pay(id, askMoney("Amount: "));
+                changed = store.pay(id, askMoney("Amount: "), today());
                 if (changed) std::cout << "  Payment recorded. Due " << format(store.findSale(id)->due()) << '\n';
                 else std::cout << "  Rejected: must be above zero and no more than the amount due.\n";
             } else {
                 changed = store.cancel(id);
-                std::cout << (changed ? "  Cancelled, stock restored.\n" : "  A sale with payments cannot be cancelled.\n");
+                std::cout << (changed ? "  Cancelled, stock restored.\n"
+                                      : "  Already cancelled, or it has payments.\n");
             }
         } else if (c == "6") {
             std::cout << '\n' << store.report();

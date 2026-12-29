@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sales Desk: stock, sales and credit for a small shop</title>
+  <meta name="description" content="Keep products, customers, sales, part payments and credit limits in one place. Works on this device without an account, or saved to your account.">
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="css/app.css">
+  <script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <div class="shell">
+    <header class="side">
+      <a class="brand" href="#overview"><img src="icon.svg" alt="" width="30" height="30">Sales Desk</a>
+      <nav aria-label="Sections">
+        <a href="#overview">Overview</a><a href="#new">New sale</a><a href="#sales">Sales</a><a href="#products">Products</a><a href="#customers">Customers</a><a href="#reports">Reports</a><a href="#settings">Settings</a>
+      </nav>
+      <div class="who"><p id="saved" role="status"></p><button class="btn" id="account">Sign in</button></div>
+    </header>
+    <main id="main" tabindex="-1"><p class="loading">Loading</p></main>
+  </div>
+  <noscript><p class="loading">Sales Desk needs JavaScript to run.</p></noscript>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

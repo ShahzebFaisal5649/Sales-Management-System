@@ -49,10 +49,28 @@ int main() {
     CHECK(t.load("test_data", error));
     CHECK(t.sales.size() == 2 && t.findSale(1)->due() == 200000 && t.items.at("A").stock == 96);
     CHECK(t.cancel(2) && t.items.at("A").stock == 97);
+    CHECK(!t.cancel(2) && t.findSale(2)->cancelled && t.findSale(2)->due() == 0);
+    CHECK(t.sell("2", {{"A", 1}}, "2025-01-03", error) == 3);  // a cancelled number is not reused
+    CHECK(t.sell("2", {{"A", 1}}, "2025-02-30", error) == -1);
+    CHECK(t.restock("A", 5) && !t.restock("A", 0) && !t.restock("A", kMaxStock) && !t.restock("Z", 1));
+    CHECK(t.pay(1, 100, "2025-01-04") && t.payments.size() == 1);
+    CHECK(t.setTier("Silver", 10, 500000) && !t.setTier("Silver", 101, 1) && !t.setTier("Diamond", 1, 1));
+    CHECK(t.save("test_data") && t.save("test_data"));
+    Store u;
+    CHECK(u.load("test_data", error));
+    CHECK(u.findSale(2)->cancelled && u.payments.size() == 1 && u.tiers.at("Silver").discountPercent == 10);
+    CHECK(!u.parse({{"sales.csv", "1,2025-01-01,nobody,0,0.00,A,1,1.00\n"}}, error));
+    CHECK(u.parse({{"items.csv", "A,Book,1.00,3\n"}}, error) && u.items.at("A").reorderAt == 5);
+    CHECK(!u.parse({{"items.csv", "A,Book,1.00,3\nA,Book,1.00,3\n"}}, error));
+    CHECK(!u.parse({{"customers.csv", "1,A,1,Gold\n"},
+                    {"sales.csv", "1,2025-01-01,1,0,0.00,A,1,1.00\n1,2025-01-01,1,0,0.00,A,1,1.00\n"}},
+                   error));
+    CHECK(!u.parse({{"customers.csv", "1,A,1,Gold\n"}, {"sales.csv", "1,2025-01-01,1,0,2.00,A,1,1.00\n"}}, error));
+    CHECK(validDate("2024-02-29") && !validDate("2025-02-29") && !validDate("2025-13-01"));
     { std::ofstream("test_data/items.csv") << "A,Book,oops,1\n"; }
     CHECK(!t.load("test_data", error));
     CHECK(error == "items.csv line 1 is damaged");
-    CHECK(t.sales.size() == 1);
+    CHECK(t.sales.size() == 3);
     std::filesystem::remove_all("test_data");
 
     std::printf(failures ? "%d check(s) failed\n" : "All tests passed\n", failures);

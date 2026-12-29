@@ -2,3 +2,9 @@
 test_store
 *.exe
 data/sales.csv
+data/payments.csv
+data/tiers.csv
+*.tmp
+web/node_modules
+web/.vercel
+.env*

@@ -1,18 +1,23 @@
-// Items, customers, sales and payments, saved to CSV files. Money is held in paisa
-// (1/100 rupee) as integers so that totals never drift.
+// Items, customers, sales and payments, saved as CSV text. Money is held in paisa
+// (1/100 rupee) as integers so that totals never drift. The same code runs in the console
+// program, in the tests and (compiled to WebAssembly) in the web app.
 #pragma once
 #include <algorithm>
-#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <map>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace sales {
 
 using Money = long long;
+
+constexpr Money kMaxSale = 1000000000000000LL;  // keeps discount arithmetic far from overflow
+constexpr int kMaxStock = 999999999;
 
 inline std::string format(Money m) {
     const Money a = m < 0 ? -m : m;
@@ -32,29 +37,37 @@ inline bool parseMoney(const std::string& s, Money& out) {
     return true;
 }
 
-// Commas and line breaks would corrupt the data files.
+// Commas and line breaks would corrupt the data files. 60 characters, counted in UTF-8.
 inline bool validField(const std::string& s) {
-    return !s.empty() && s.size() <= 60 && s.find_first_of(",\r\n") == std::string::npos;
+    const auto length = std::count_if(s.begin(), s.end(), [](char c) { return (c & 0xC0) != 0x80; });
+    return !s.empty() && length <= 60 && s.find_first_of(std::string(",\r\n\0", 4)) == std::string::npos;
+}
+
+// A real calendar date written YYYY-MM-DD.
+inline bool validDate(const std::string& s) {
+    if (s.size() != 10 || s[4] != '-' || s[7] != '-') return false;
+    for (const std::size_t i : {0u, 1u, 2u, 3u, 5u, 6u, 8u, 9u})
+        if (s[i] < '0' || s[i] > '9') return false;
+    const int y = std::atoi(s.substr(0, 4).c_str()), m = std::atoi(s.substr(5, 2).c_str()),
+              d = std::atoi(s.substr(8, 2).c_str());
+    static const int days[] = {31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (m < 1 || m > 12 || d < 1 || d > days[m - 1]) return false;
+    return m != 2 || d < 29 || (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0));
 }
 
 struct Item {
     std::string sku, description;
     Money price;
     int stock;
+    int reorderAt = 5;  // warn when stock falls to this level
 };
 
 struct Tier {
-    const char* status;
     int discountPercent;
     Money creditLimit;  // most a customer may owe at once
 };
 
-inline const Tier* tierFor(const std::string& status) {
-    static const Tier tiers[] = {{"Silver", 0, 4000000}, {"Gold", 30, 10000000}, {"Platinum", 50, 25000000}};
-    for (const Tier& t : tiers)
-        if (status == t.status) return &t;
-    return nullptr;
-}
+inline const char* const kStatuses[] = {"Silver", "Gold", "Platinum"};
 
 struct Customer {
     std::string cnic, name, phone, status;
@@ -66,12 +79,19 @@ struct Line {
     Money unitPrice;
 };
 
+struct Payment {
+    int sale;
+    std::string date;
+    Money amount;
+};
+
 struct Sale {
     int id;
     std::string date, cnic;
     int discountPercent;
     Money paid;
     std::vector<Line> lines;
+    bool cancelled = false;  // kept on record so its number is never used again
 
     Money gross() const {
         Money g = 0;
@@ -79,7 +99,7 @@ struct Sale {
         return g;
     }
     Money total() const { return gross() - (gross() * discountPercent + 50) / 100; }
-    Money due() const { return total() - paid; }
+    Money due() const { return cancelled ? 0 : total() - paid; }
 };
 
 class Store {
@@ -87,15 +107,60 @@ public:
     std::map<std::string, Item> items;
     std::map<std::string, Customer> customers;
     std::vector<Sale> sales;
+    std::vector<Payment> payments;
+    std::map<std::string, Tier> tiers{{"Silver", {0, 4000000}}, {"Gold", {30, 10000000}}, {"Platinum", {50, 25000000}}};
 
-    bool addItem(const Item& i) {
-        if (!validField(i.sku) || !validField(i.description) || i.price <= 0 || i.stock < 0) return false;
-        return items.emplace(i.sku, i).second;
+    static bool validItem(const Item& i) {
+        return validField(i.sku) && validField(i.description) && i.price > 0 && i.stock >= 0 && i.stock <= kMaxStock &&
+               i.reorderAt >= 0 && i.reorderAt <= kMaxStock;
     }
 
-    bool addCustomer(const Customer& c) {
-        if (!validField(c.cnic) || !validField(c.name) || !validField(c.phone) || !tierFor(c.status)) return false;
-        return customers.emplace(c.cnic, c).second;
+    bool addItem(const Item& i) { return validItem(i) && items.emplace(i.sku, i).second; }
+
+    bool updateItem(const Item& i) {
+        const auto found = items.find(i.sku);
+        if (!validItem(i) || found == items.end()) return false;
+        found->second = i;
+        return true;
+    }
+
+    bool restock(const std::string& sku, int quantity) {
+        const auto found = items.find(sku);
+        if (found == items.end() || quantity <= 0 || quantity > kMaxStock - found->second.stock) return false;
+        found->second.stock += quantity;
+        return true;
+    }
+
+    bool removeItem(const std::string& sku) { return items.erase(sku) > 0; }
+
+    static bool validCustomer(const Customer& c) {
+        return validField(c.cnic) && validField(c.name) && validField(c.phone) &&
+               std::any_of(std::begin(kStatuses), std::end(kStatuses), [&](const char* s) { return c.status == s; });
+    }
+
+    bool addCustomer(const Customer& c) { return validCustomer(c) && customers.emplace(c.cnic, c).second; }
+
+    bool updateCustomer(const Customer& c) {
+        const auto found = customers.find(c.cnic);
+        if (!validCustomer(c) || found == customers.end()) return false;
+        found->second = c;
+        return true;
+    }
+
+    // A customer with sales on record stays, so that old invoices keep their name.
+    bool removeCustomer(const std::string& cnic) {
+        for (const Sale& s : sales)
+            if (s.cnic == cnic) return false;
+        return customers.erase(cnic) > 0;
+    }
+
+    bool setTier(const std::string& status, int discountPercent, Money creditLimit) {
+        const auto found = tiers.find(status);
+        if (found == tiers.end() || discountPercent < 0 || discountPercent > 100 || creditLimit < 0 ||
+            creditLimit > kMaxSale)
+            return false;
+        found->second = {discountPercent, creditLimit};
+        return true;
     }
 
     Money owedBy(const std::string& cnic) const {
@@ -111,22 +176,29 @@ public:
         const auto customer = customers.find(cnic);
         if (customer == customers.end()) return fail(error, "Unknown customer");
         if (wanted.empty()) return fail(error, "The sale has no items");
-        const Tier& tier = *tierFor(customer->second.status);
-        Sale sale{sales.empty() ? 1 : sales.back().id + 1, date, cnic, tier.discountPercent, 0, {}};
+        if (!validDate(date)) return fail(error, "The date must be a real date written YYYY-MM-DD");
+        const std::string& status = customer->second.status;
+        const Tier& tier = tiers.at(status);
+        int last = 0;
+        for (const Sale& s : sales) last = std::max(last, s.id);
+        Sale sale{last + 1, date, cnic, tier.discountPercent, 0, {}};
         std::map<std::string, long long> quantities;
         for (const auto& [sku, quantity] : wanted) {
             if (!items.count(sku)) return fail(error, "Unknown item " + sku);
             if (quantity <= 0 || quantity > 1000000) return fail(error, "Quantity must be 1 to 1000000");
             quantities[sku] += quantity;
         }
+        Money gross = 0;
         for (const auto& [sku, quantity] : quantities) {
             const Item& item = items.at(sku);
             if (quantity > item.stock)
                 return fail(error, "Only " + std::to_string(item.stock) + " of " + sku + " in stock");
+            if (item.price > (kMaxSale - gross) / quantity) return fail(error, "The sale is too large");
+            gross += item.price * quantity;
             sale.lines.push_back({sku, static_cast<int>(quantity), item.price});
         }
         if (owedBy(cnic) + sale.total() > tier.creditLimit)
-            return fail(error, "Credit limit of " + format(tier.creditLimit) + " for " + tier.status +
+            return fail(error, "Credit limit of " + format(tier.creditLimit) + " for " + status +
                                    " customers would be exceeded");
         for (const Line& l : sale.lines) items.at(l.sku).stock -= l.quantity;
         sales.push_back(sale);
@@ -139,40 +211,41 @@ public:
         return nullptr;
     }
 
-    bool pay(int id, Money amount) {
+    bool pay(int id, Money amount, const std::string& date = "") {
         Sale* s = findSale(id);
-        if (!s || amount <= 0 || amount > s->due()) return false;
+        if (!s || amount <= 0 || amount > s->due() || (!date.empty() && !validDate(date))) return false;
         s->paid += amount;
+        if (!date.empty()) payments.push_back({id, date, amount});
         return true;
     }
 
     // Puts the stock back. Sales with money already paid cannot be cancelled.
     bool cancel(int id) {
-        for (auto it = sales.begin(); it != sales.end(); ++it) {
-            if (it->id != id) continue;
-            if (it->paid > 0) return false;
-            for (const Line& l : it->lines) {
-                const auto item = items.find(l.sku);
-                if (item != items.end()) item->second.stock += l.quantity;
-            }
-            sales.erase(it);
-            return true;
+        Sale* s = findSale(id);
+        if (!s || s->cancelled || s->paid > 0) return false;
+        for (const Line& l : s->lines) {
+            const auto item = items.find(l.sku);
+            if (item != items.end()) item->second.stock = std::min(kMaxStock, item->second.stock + l.quantity);
         }
-        return false;
+        s->cancelled = true;
+        return true;
     }
 
-    std::string report(int lowStock = 5) const {
+    std::string report() const {
         Money revenue = 0, collected = 0;
+        std::size_t count = 0;
         std::map<std::string, long long> units;
         std::map<std::string, Money> owed;
         for (const Sale& s : sales) {
+            if (s.cancelled) continue;
+            ++count;
             revenue += s.total();
             collected += s.paid;
             if (s.due() > 0) owed[s.cnic] += s.due();
             for (const Line& l : s.lines) units[l.sku] += l.quantity;
         }
         std::ostringstream out;
-        out << "Sales: " << sales.size() << "   Revenue: " << format(revenue) << "   Collected: " << format(collected)
+        out << "Sales: " << count << "   Revenue: " << format(revenue) << "   Collected: " << format(collected)
             << "   Outstanding: " << format(revenue - collected) << "\n\nBest sellers\n";
         std::vector<std::pair<std::string, long long>> best(units.begin(), units.end());
         std::stable_sort(best.begin(), best.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
@@ -184,10 +257,10 @@ public:
         out << "\nOwed by customers\n";
         for (const auto& [cnic, amount] : owed) out << "  " << customers.at(cnic).name << "  " << format(amount) << '\n';
         if (owed.empty()) out << "  (nothing outstanding)\n";
-        out << "\nLow stock (" << lowStock << " or fewer)\n";
+        out << "\nLow stock\n";
         bool any = false;
         for (const auto& [sku, item] : items)
-            if (item.stock <= lowStock) {
+            if (item.stock <= item.reorderAt) {
                 out << "  " << sku << "  " << item.description << "  " << item.stock << " left\n";
                 any = true;
             }
@@ -195,25 +268,34 @@ public:
         return out.str();
     }
 
-    bool save(const std::string& dir) const {
-        std::ofstream i(dir + "/items.csv"), c(dir + "/customers.csv"), s(dir + "/sales.csv");
+    // The five data files, by name.
+    std::map<std::string, std::string> files() const {
+        std::ostringstream i, c, s, p, t;
         for (const auto& [sku, x] : items)
-            i << sku << ',' << x.description << ',' << format(x.price) << ',' << x.stock << '\n';
+            i << sku << ',' << x.description << ',' << format(x.price) << ',' << x.stock << ',' << x.reorderAt << '\n';
         for (const auto& [cnic, x] : customers)
             c << cnic << ',' << x.name << ',' << x.phone << ',' << x.status << '\n';
         for (const Sale& x : sales) {
-            s << x.id << ',' << x.date << ',' << x.cnic << ',' << x.discountPercent << ',' << format(x.paid);
+            s << (x.cancelled ? "x" : "") << x.id << ',' << x.date << ',' << x.cnic << ',' << x.discountPercent << ','
+              << format(x.paid);
             for (const Line& l : x.lines) s << ',' << l.sku << ',' << l.quantity << ',' << format(l.unitPrice);
             s << '\n';
         }
-        return static_cast<bool>(i.flush()) && static_cast<bool>(c.flush()) && static_cast<bool>(s.flush());
+        for (const Payment& x : payments) p << x.sale << ',' << x.date << ',' << format(x.amount) << '\n';
+        for (const auto& [status, x] : tiers)
+            t << status << ',' << x.discountPercent << ',' << format(x.creditLimit) << '\n';
+        return {{"items.csv", i.str()}, {"customers.csv", c.str()}, {"sales.csv", s.str()},
+                {"payments.csv", p.str()}, {"tiers.csv", t.str()}};
     }
 
-    // Missing files mean an empty store. A damaged row gives false with its location.
-    bool load(const std::string& dir, std::string& error) {
+    // Replaces the store with the given files (absent ones are empty). A damaged row gives
+    // false with its location and changes nothing.
+    bool parse(const std::map<std::string, std::string>& content, std::string& error) {
         Store next;
         const auto read = [&](const std::string& file, const auto& row) {
-            std::ifstream in(dir + "/" + file);
+            const auto found = content.find(file);
+            if (found == content.end()) return true;
+            std::istringstream in(found->second);
             std::string line;
             for (int n = 1; std::getline(in, line); ++n) {
                 if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -229,39 +311,111 @@ public:
             return true;
         };
         const bool ok =
+            read("tiers.csv",
+                 [&](const std::vector<std::string>& f) {
+                     int percent = 0;
+                     Money limit = 0;
+                     return f.size() == 3 && number(f[1], percent) && parseLarge(f[2], limit) &&
+                            next.setTier(f[0], percent, limit);
+                 }) &&
             read("items.csv",
                  [&](const std::vector<std::string>& f) {
                      Money price = 0;
-                     int stock = 0;
-                     return f.size() == 4 && parseMoney(f[2], price) && number(f[3], stock) &&
-                            next.addItem({f[0], f[1], price, stock});
+                     int stock = 0, reorder = 5;
+                     return (f.size() == 4 || f.size() == 5) && parseMoney(f[2], price) && number(f[3], stock) &&
+                            (f.size() == 4 || number(f[4], reorder)) &&
+                            next.addItem({f[0], f[1], price, stock, reorder});
                  }) &&
             read("customers.csv",
                  [&](const std::vector<std::string>& f) {
                      return f.size() == 4 && next.addCustomer({f[0], f[1], f[2], f[3]});
                  }) &&
-            read("sales.csv", [&](const std::vector<std::string>& f) {
-                Sale s{};
-                if (f.size() < 8 || (f.size() - 5) % 3 != 0 || !number(f[0], s.id) || !number(f[3], s.discountPercent) ||
-                    s.discountPercent > 100 || !parseMoney(f[4], s.paid) || !next.customers.count(f[2]))
+            read("sales.csv",
+                 [&](std::vector<std::string> f) {
+                     Sale s{};
+                     if (f.size() < 8 || (f.size() - 5) % 3 != 0) return false;
+                     if (!f[0].empty() && f[0][0] == 'x') {
+                         s.cancelled = true;
+                         f[0].erase(0, 1);
+                     }
+                     if (!number(f[0], s.id) || next.findSale(s.id) || !validDate(f[1]) ||
+                         !next.customers.count(f[2]) || !number(f[3], s.discountPercent) || s.discountPercent > 100 ||
+                         !parseLarge(f[4], s.paid))
+                         return false;
+                     s.date = f[1];
+                     s.cnic = f[2];
+                     Money gross = 0;
+                     for (std::size_t k = 5; k < f.size(); k += 3) {
+                         Line l{f[k], 0, 0};
+                         if (!number(f[k + 1], l.quantity) || l.quantity == 0 || !parseMoney(f[k + 2], l.unitPrice) ||
+                             (l.unitPrice > 0 && l.quantity > (kMaxSale - gross) / l.unitPrice))
+                             return false;
+                         gross += l.unitPrice * l.quantity;
+                         s.lines.push_back(l);
+                     }
+                     if (s.paid > (s.cancelled ? 0 : s.total())) return false;
+                     next.sales.push_back(s);
+                     return true;
+                 }) &&
+            read("payments.csv", [&](const std::vector<std::string>& f) {
+                Payment p{0, "", 0};
+                if (f.size() != 3 || !number(f[0], p.sale) || !next.findSale(p.sale) || !validDate(f[1]) ||
+                    !parseLarge(f[2], p.amount))
                     return false;
-                s.date = f[1];
-                s.cnic = f[2];
-                for (std::size_t k = 5; k < f.size(); k += 3) {
-                    Line l{f[k], 0, 0};
-                    if (!number(f[k + 1], l.quantity) || !parseMoney(f[k + 2], l.unitPrice)) return false;
-                    s.lines.push_back(l);
-                }
-                next.sales.push_back(s);
+                p.date = f[1];
+                next.payments.push_back(p);
                 return true;
             });
         if (ok) *this = std::move(next);
         return ok;
     }
 
+    // Each file is written beside the old one and then swapped in, so a failed save cannot
+    // leave half a file.
+    bool save(const std::string& dir) const {
+        for (const auto& [name, content] : files()) {
+            const std::string file = dir + "/" + name, temporary = file + ".tmp";
+            {
+                std::ofstream out(temporary, std::ios::binary);
+                out << content;
+                if (!out.flush()) return false;
+            }
+            if (std::rename(temporary.c_str(), file.c_str()) != 0) {
+                std::remove(file.c_str());  // Windows will not rename over an existing file
+                if (std::rename(temporary.c_str(), file.c_str()) != 0) return false;
+            }
+        }
+        return true;
+    }
+
+    // Missing files mean an empty store.
+    bool load(const std::string& dir, std::string& error) {
+        std::map<std::string, std::string> content;
+        for (const char* name : {"items.csv", "customers.csv", "sales.csv", "payments.csv", "tiers.csv"}) {
+            std::ifstream in(dir + "/" + name);
+            if (!in) continue;
+            std::ostringstream text;
+            text << in.rdbuf();
+            content[name] = text.str();
+        }
+        return parse(content, error);
+    }
+
     static bool number(const std::string& s, int& out) {
         if (s.empty() || s.size() > 9 || s.find_first_not_of("0123456789") != std::string::npos) return false;
         out = std::atoi(s.c_str());
+        return true;
+    }
+
+    // Like parseMoney, for totals that can be longer than a single price.
+    static bool parseLarge(const std::string& s, Money& out) {
+        const auto dot = s.find('.');
+        const std::string whole = s.substr(0, dot);
+        std::string frac = dot == std::string::npos ? "" : s.substr(dot + 1);
+        const auto digits = [](const std::string& t) { return t.find_first_not_of("0123456789") == std::string::npos; };
+        if (whole.empty() || whole.size() > 14 || frac.size() > 2 || !digits(whole) || !digits(frac)) return false;
+        frac.resize(2, '0');
+        out = std::atoll(whole.c_str()) * 100 + std::atoll(frac.c_str());
         return true;
     }
 
